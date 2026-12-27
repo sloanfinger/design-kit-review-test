@@ -5,8 +5,9 @@ name: Design review gate
 on:
   issue_comment:
     types: [created, edited, deleted]
-  pull_request_target:
-    types: [opened, reopened, synchronize]
+  workflow_run:
+    workflows: [Untrusted build]
+    types: [requested, completed]
 
 permissions:
   contents: read
@@ -14,19 +15,21 @@ permissions:
   statuses: write
 
 concurrency:
-  group: design-review-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: design-review-${{ github.event.workflow_run.head_sha || github.event.issue.number }}
   cancel-in-progress: false
 
 jobs:
   gate:
-    if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
+    if: github.event.workflow_run.event == 'pull_request' || github.event.issue.pull_request
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       EVENT: ${{ github.event_name }}
-      NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+      NUMBER: ${{ github.event.issue.number }}
+      ACTION: ${{ github.event.action }}
+      RUN_HEAD: ${{ github.event.workflow_run.head_sha }}
       AUTHOR: ${{ github.event.comment.user.login }}
       BODY: ${{ github.event.comment.body }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -34,6 +37,11 @@ jobs:
       - name: Set the status
         run: |
           set -euo pipefail
+          if [ "$EVENT" = workflow_run ]; then
+            echo "Pull requests in the event: $(jq -c '[.workflow_run.pull_requests[].number]' "$GITHUB_EVENT_PATH")"
+            NUMBER="$(gh api "repos/$REPO/pulls?state=open&per_page=100" --jq ".[] | select(.head.sha == \"$RUN_HEAD\") | .number")"
+            echo "Pull request with this head: $NUMBER"
+          fi
           head="$(gh api "repos/$REPO/pulls/$NUMBER" --jq .head.sha)"
           state=pending
           text="Waiting for a design review"
@@ -47,5 +55,5 @@ jobs:
                 esac ;;
             esac
           fi
-          echo "Event $EVENT, head $head, state $state"
+          echo "Event $EVENT $ACTION, head $head, state $state"
           gh api "repos/$REPO/statuses/$head" -f state="$state" -f context="Design review" -f description="$text" -f target_url="$RUN_URL" --jq '.state + " " + .context'
